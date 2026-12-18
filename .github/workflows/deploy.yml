@@ -1,0 +1,74 @@
+name: Deploy site
+
+# This repo holds no site files. publish.yml in the private source repo
+# force-pushes main as one commit: this workflow plus .source-sha.
+# Logs are public: nothing here prints file names or contents.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          path: pub
+          persist-credentials: false
+
+      - name: Read source commit
+        id: src
+        run: |
+          read -r sha < pub/.source-sha
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::.source-sha is not a commit SHA"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: nucleolin/chi27workshop-website-src
+          ref: ${{ steps.src.outputs.sha }}
+          ssh-key: ${{ secrets.SOURCE_KEY }}
+          path: src
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 22
+
+      - name: Build
+        working-directory: src
+        run: |
+          npm ci --no-audit --no-fund --loglevel=error > /dev/null
+          npm run -s build
+
+      # Same as actions/upload-pages-artifact@v5.0.0, but its tar runs with -v and
+      # would list every file in this public log, so the archive is made quietly here.
+      - name: Archive site
+        run: tar --dereference --hard-dereference --directory src/dist -cf "$RUNNER_TEMP/artifact.tar" --exclude=.git --exclude=.github --exclude='.[^/]*' .
+
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, as pinned by upload-pages-artifact v5.0.0
+        with:
+          name: github-pages
+          path: ${{ runner.temp }}/artifact.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5.0.1
